@@ -19,8 +19,9 @@ ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173"}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    initialize_storage()
-    app.state.initialized = True
+    if not config.VERCEL:
+        initialize_storage()
+        app.state.initialized = True
     app.state.policy_lock = asyncio.Lock()
     async with AsyncExitStack() as stack:
         app.state.mcp = None
@@ -58,7 +59,7 @@ async def check_browser_origin(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method == "POST" and origin and origin not in ORIGINS and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "Browser origin is outside the local app"}, status_code=403)
-    if config.VERCEL and not app.state.initialized:
+    if config.VERCEL and not app.state.initialized and request.url.path != "/api/gemini/status":
         async with app.state.policy_lock:
             if not app.state.initialized:
                 initialize_storage()
