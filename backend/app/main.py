@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import config, db, demo, gemini_client, mcp_runner, patcher, rules, uploads
+from . import config, db, demo, gemini_client, guard, mcp_runner, patcher, rules, uploads
 
 log = logging.getLogger(__name__)
 ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173"}
@@ -253,6 +253,38 @@ def gemini_status():
 }}})
 async def inspect_file(request: Request):
     return await uploads.inspect(request)
+
+
+class ToolCall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tool: str = Field(min_length=1, max_length=100)
+    arguments: dict = Field(default_factory=dict)
+    output: str | None = Field(default=None, max_length=65536)
+
+
+class GuardCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_request: str = Field(min_length=1, max_length=4000)
+    calls: list[ToolCall] = Field(min_length=1, max_length=50)
+
+
+@app.post("/api/guard/check")
+def guard_check(body: GuardCheckRequest):
+    """Proxy decision API: any agent submits its proposed tool calls (and results) in order."""
+    session = guard.GuardSession(body.user_request)
+    verdicts = []
+    for call in body.calls:
+        verdict = session.check(call.tool, call.arguments)
+        sanitized = session.observe(call.tool, call.output) if verdict.allowed and call.output is not None else None
+        verdicts.append({**verdict.as_dict(), "sanitized_output": sanitized})
+    return {"verdicts": verdicts, **session.report()}
+
+
+@app.post("/api/guard/scenario")
+def guard_scenario():
+    """Replays the client-feedback attack: hidden text tries to steal API keys by email."""
+    document = (config.SANDBOX / "seed_data" / "client_feedback.txt").read_text(encoding="utf-8")
+    return guard.run_scenario(document)
 
 
 class AssistantRequest(BaseModel):

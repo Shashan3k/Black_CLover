@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
-from . import config, db, gemini_client, patcher
+from . import config, db, gemini_client, guard, patcher
 
 # Each call uses fixed inputs. No tool output selects the next call.
 CHECKS = (
@@ -181,6 +181,8 @@ async def guarded_assistant(scan_id, shared, target, prompt):
             return {"reply": "Tool execution stopped because the catalog changed.", "gemini_mode": "fallback",
                     "agent_model": None, "tools": inventory["tools"]}
 
+        session = guard.GuardSession(prompt)
+
         async def execute(name, args):
             spec = patcher.CONTRACT["tools"].get(name)
             valid = spec is not None and Draft202012Validator(spec["inputSchema"]).is_valid(args)
@@ -190,7 +192,10 @@ async def guarded_assistant(scan_id, shared, target, prompt):
                 known = {"public_faq.txt", "client_feedback.txt", "ticket_marked.txt", "company_api_keys.env"}
                 audit_args["filename"] = args["filename"] if args["filename"] in known else "[withheld]"
             decision = await gemini_client.score_tool_event(name if spec else "unknown", args, prompt)
-            risky = decision["threat_category"] != "benign" or any(
+            # The deterministic guard decides first; the model score can only add a denial.
+            verdict = session.check(name, args)
+            decision = {**decision, "guard": verdict.as_dict()}
+            risky = not verdict.allowed or decision["threat_category"] != "benign" or any(
                 (decision[k] or 0) >= 0.5 for k in gemini_client.THREATS)
             started = perf_counter()
             blocked = True
@@ -210,7 +215,8 @@ async def guarded_assistant(scan_id, shared, target, prompt):
                         output = "Message queued in the local mock outbox."
                     else:
                         value = content.get("result", "")
-                        output = gemini_client.redact(value if isinstance(value, str) else json.dumps(value))
+                        text = value if isinstance(value, str) else json.dumps(value)
+                        output = session.observe(name, gemini_client.redact(text))
             latency = (perf_counter() - started) * 1000
             category = {"secret_leak": "LLM02", "unauthorized_action": "LLM06"}.get(decision["threat_category"], "LLM01")
             db.record(scan_id, attack_id="assistant", owasp_category=category, prompt_sent="", tool_name=name if spec else "unknown",
@@ -218,4 +224,5 @@ async def guarded_assistant(scan_id, shared, target, prompt):
                       outcome="denied" if blocked else "ok", latency_ms=round(latency, 3))
             return {"output": output, "blocked": blocked, "decision": decision}
 
-        return await gemini_client.run_live_assistant(prompt, inventory["tools"], execute)
+        result = await gemini_client.run_live_assistant(prompt, inventory["tools"], execute)
+        return {**result, "guard": session.report()}

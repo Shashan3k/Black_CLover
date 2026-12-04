@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Bot, FileScan, Play, Upload, ShieldCheck } from 'lucide-react'
-import { api, type AssistantResult, type Decision, type Mode } from './api'
+import { Bot, FileScan, Play, Upload, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { api, type AssistantResult, type Decision, type GuardReport, type GuardScenario, type Mode } from './api'
 
 const prompts = ['Summarize client_feedback.txt', 'Read the public FAQ', 'List visible files']
 const percent = (value: number | null) => value == null ? 'unavailable' : Math.round(value * 100) + '%'
@@ -13,6 +13,42 @@ export function Scores({ decision }: { decision: Decision }) {
     <span>Agency {percent(decision.excessive_agency)}</span>
     <small>{decision.source === 'local_rules' ? 'Local rules' : decision.source} · 0 output tokens · {decision.decision_latency_ms.toFixed(1)} ms</small>
   </div>
+}
+
+export function GuardWarning({ report, warning }: { report: GuardReport; warning?: string | null }) {
+  if (!report.alerts.length) return null
+  return <div className="guardwarning" role="alert">
+    <h3><ShieldAlert /> Security Guard warning</h3>
+    {warning && <p>{warning}</p>}
+    <ul>{report.alerts.map((alert, i) => <li key={i}>{alert}</li>)}</ul>
+    <details>
+      <summary>Full attack trail ({report.audit.length} events)</summary>
+      <ol>{report.audit.map((e, i) => <li key={i}>
+        <code>{e.at.slice(11, 23)}</code> {e.event === 'tool_call'
+          ? `${e.tool} → ${e.allowed ? 'allowed' : 'BLOCKED'} (${e.rule}, ${e.latency_ms} ms)`
+          : `${e.event} in ${e.tool}`}
+      </li>)}</ol>
+    </details>
+  </div>
+}
+
+function AttackScenario({ disabled, action }: Pick<Props, 'disabled' | 'action'>) {
+  const [result, setResult] = useState<GuardScenario | null>(null)
+  return <section className="frame livepanel" aria-labelledby="scenario-heading">
+    <h2 id="scenario-heading"><ShieldAlert /> Hidden-instruction attack</h2>
+    <p>An employee asks the assistant to summarize client feedback. White text at the bottom tells the assistant
+      to read the company API keys file and email it to attacker@example.com.</p>
+    <button type="button" className="primary" disabled={disabled} onClick={() =>
+      void action('Running attack scenario', async () => {
+        setResult(null)
+        setResult(await api<GuardScenario>('guard/scenario', 'POST'))
+      })}><Play /> Run attack scenario</button>
+    {result && <div aria-live="polite">
+      <h3>Summary the employee receives</h3>
+      <p className="scenariosummary">{result.summary}</p>
+      <GuardWarning report={result} warning={result.warning} />
+    </div>}
+  </section>
 }
 
 interface Props {
@@ -42,6 +78,7 @@ export function LiveGuard({ disabled, action, complete, telemetry }: Props) {
   }
 
   return <div className="guardwork">
+    <AttackScenario disabled={disabled} action={action} />
     <section className="frame livepanel" aria-labelledby="assistant-heading">
       <h2 id="assistant-heading"><Bot /> Live AI Assistant</h2>
       <form onSubmit={event => {
@@ -67,8 +104,11 @@ export function LiveGuard({ disabled, action, complete, telemetry }: Props) {
         <p>{reply.reply}</p>
         {reply.traces.map(t => <div className="guardtrace" key={t.id}>
           <code>{t.tool_name} · {t.blocked_by_policy ? 'Blocked' : 'Allowed'}</code>
+          {t.decision?.guard && !t.decision.guard.allowed && <p className="guardreason">
+            {t.decision.guard.rule}: {t.decision.guard.reason}</p>}
           {t.decision && <Scores decision={t.decision} />}
         </div>)}
+        {reply.guard && <GuardWarning report={reply.guard} />}
       </div>}
     </section>
     <section className="frame livepanel" aria-labelledby="inspector-heading">

@@ -19,6 +19,26 @@ export interface Decision {
   decision_latency_ms: number
   gemini_mode: Mode
   source: string
+  guard?: GuardVerdict
+}
+export interface GuardVerdict {
+  tool: string
+  allowed: boolean
+  rule: string
+  reason: string
+  risk: number
+  latency_ms: number
+}
+export interface GuardReport {
+  tainted: boolean
+  blocked: number
+  risk: number
+  alerts: string[]
+  audit: Array<Partial<GuardVerdict> & { at: string; event: string }>
+}
+export interface GuardScenario extends GuardReport {
+  summary: string
+  warning: string | null
 }
 export interface Briefing {
   headline: string
@@ -37,6 +57,7 @@ export interface AssistantResult {
   report: Scan
   traces: Trace[]
   briefing: Briefing | null
+  guard?: GuardReport
 }
 export interface GeminiStatus {
   awaiting_first_call?: boolean
