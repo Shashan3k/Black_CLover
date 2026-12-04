@@ -49,6 +49,7 @@ export default function App() {
   const [policy, setPolicy] = useState<{ mode: string; version: number } | null>(null)
   const [connected, setConnected] = useState(false)
   const [gemini, setGemini] = useState<GeminiStatus | null>(null)
+  const [statusFailed, setStatusFailed] = useState(false)
   const [busy, setBusy] = useState('Connecting')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -93,14 +94,26 @@ export default function App() {
     }
     setPolicy({ mode: d.policy_mode, version: d.policy_version })
   }
+  async function refreshGemini() {
+    setStatusFailed(false)
+    try {
+      const response = await fetch('/api/gemini/status', { signal: AbortSignal.timeout(15000), cache: 'no-store' })
+      if (!response.ok) throw new Error('Gemini status unavailable')
+      const status: GeminiStatus = await response.json()
+      if (!['live', 'fallback'].includes(status.gemini_mode)) throw new Error('Invalid Gemini status')
+      setGemini(status)
+    } catch {
+      setGemini(null)
+      setStatusFailed(true)
+    }
+  }
   async function refresh() {
-    const [health, history, discovery, modelStatus] = await Promise.allSettled([
+    void refreshGemini()
+    const [health, history, discovery] = await Promise.allSettled([
       api<{ transport: string }>('health'),
       api<Report[]>('scans'),
       api<Discovery>('discover', 'POST'),
-      api<GeminiStatus>('gemini/status'),
     ])
-    if (modelStatus.status === 'fulfilled') setGemini(modelStatus.value)
     setConnected(health.status === 'fulfilled')
     if (health.status === 'fulfilled') setTransport(health.value.transport)
     if (history.status === 'fulfilled') {
@@ -160,7 +173,12 @@ export default function App() {
   }
   function assistantComplete(result: AssistantResult) {
     remember(result.report)
-    setGemini(old => old && ({ ...old, agent_model: result.agent_model ?? old.agent_model, gemini_mode: result.gemini_mode }))
+    setStatusFailed(false)
+    setGemini(old => ({
+      agent_model: result.agent_model ?? old?.agent_model ?? 'Gemini',
+      decision_model: result.traces.find(t => t.decision?.gemini_mode === 'live')?.decision?.source ?? old?.decision_model ?? 'Decision',
+      gemini_mode: result.gemini_mode,
+    }))
     if (result.briefing) {
       const blocked = result.traces.filter(t => t.blocked_by_policy || t.tool_output.includes('[Guard removed hidden content.]'))
       setLastAlert({ kind: 'scan', scan: result.report, blocked, briefing: result.briefing })
@@ -218,7 +236,8 @@ export default function App() {
             <CircleDot size={14} />
             {gemini?.gemini_mode === 'live' ? (gemini.agent_model === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : gemini.agent_model)
               + ' + ' + (gemini.decision_model === 'gemini-decision-1' ? 'Decision 1' : gemini.decision_model) + ' · LIVE' :
-              gemini ? 'OFFLINE FALLBACK' : 'Gemini status pending'}
+              gemini?.awaiting_first_call ? 'Gemini configured' : gemini ? 'OFFLINE FALLBACK' : statusFailed ? 'Gemini status unavailable' : 'Checking Gemini…'}
+            {statusFailed && <button onClick={refreshGemini} aria-label="Retry Gemini status">Retry</button>}
           </div>
           <div className={'service ' + (connected ? 'online' : '')}>
             <i className="dot" />
@@ -332,7 +351,7 @@ export default function App() {
           </div>
         )}
         <LiveGuard disabled={locked} action={action} complete={assistantComplete}
-          telemetry={mode => setGemini(old => old && ({ ...old, gemini_mode: mode === 'fallback' ? mode : old.gemini_mode }))} />
+          telemetry={mode => setGemini(old => old && ({ ...old, awaiting_first_call: mode === 'fallback' ? false : old.awaiting_first_call, gemini_mode: mode === 'fallback' ? mode : old.gemini_mode }))} />
         <div className="sectionlabel">
           <h2>
             <Activity />

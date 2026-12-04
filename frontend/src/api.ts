@@ -39,6 +39,7 @@ export interface AssistantResult {
   briefing: Briefing | null
 }
 export interface GeminiStatus {
+  awaiting_first_call?: boolean
   agent_model: string
   decision_model: string
   gemini_mode: Mode

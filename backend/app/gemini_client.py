@@ -101,6 +101,7 @@ def configured():
 def status():
     live = configured() and {"assistant", "decision"} <= _last_live
     return {"gemini_mode": "live" if live else "fallback", "configured": configured(),
+            "awaiting_first_call": configured() and not _last_live and not _retry_after,
             "agent_model": AGENT_MODEL, "decision_model": DECISION_MODEL}
 
 
