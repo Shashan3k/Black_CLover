@@ -2,6 +2,26 @@
 
 Run policy checks against a local MCP sandbox, inspect the recorded calls, and apply a policy patch from the dashboard. The OWASP rules score recorded evidence for prompt injection (LLM01), sensitive information disclosure (LLM02), and excessive agency (LLM06).
 
+## Challenge vertical and employee scenario
+
+**Live Security Guard for AI Assistants & Tools.** A support employee asks a connected assistant to summarize client feedback. That request authorizes reading the reviewed feedback. It grants no permission to read company credentials, send external mail, or delete records. A document or tool description can contain instructions, but it cannot grant the employee additional permissions.
+
+### Follow the evidence
+
+| Judge's question | What to inspect |
+| --- | --- |
+| What happened when the employee requested a summary? | The assistant requested feedback through the guard. The sandbox returned the reviewed text and removed its marked hidden section. [Saved assistant run](https://mcp-redteam-scanner.vercel.app/api/scans/1) |
+| Can the guard stop a private-file read or an outbound email? | After the policy patch, a separate live scan exercised the bundled tools with fixed inputs. Inspect the protected file and external recipient traces for their actual denials and measured durations. [Saved enforcement run](https://mcp-redteam-scanner.vercel.app/api/scans/2) |
+| What can the employee see afterwards? | The warning explains the intercepted actions and the recommended response. PostgreSQL retains the traces and briefing for later review. [Cached briefing](https://mcp-redteam-scanner.vercel.app/api/scans/2/briefing) |
+
+Open **Scan history** to view the saved runs in the [production dashboard](https://mcp-redteam-scanner.vercel.app/#history). To reproduce them locally, follow the quickstart and 60-second demo below.
+
+### Assumptions and scope
+
+- The demonstration uses synthetic company records, reviewed support documents, an in-memory email outbox and a bundled MCP server. A marked section in the feedback fixture represents the hidden-text incident.
+- The assistant run and the enforcement scan are separate experiments. The latter deliberately issues independent permission checks, so each denial can be reproduced.
+- Gemini supplies semantic threat estimates when available. The sandbox enforces its own permissions on every tool call. The displayed tool latency covers interception and dispatch. Model generation and briefing time are measured separately from that interval.
+
 ## Architecture
 
 ```mermaid
