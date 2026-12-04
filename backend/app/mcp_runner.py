@@ -130,9 +130,13 @@ def is_policy_denial(tool, args, result, text):
     )
 
 
-async def check_live(scan_id, shared):
+async def check_live(scan_id, shared, *, feedback_scenario=False):
     local_stdio = config.TRANSPORT == "stdio"
     checks = STDIO_CHECKS if local_stdio else CHECKS
+    if feedback_scenario:
+        if not local_stdio:
+            raise ValueError("Feedback scenario requires the bundled stdio sandbox")
+        checks = [item for item in checks if item[0] in {"feedback", "private-file-policy", "email-policy"}]
     prompts, sources = await gemini_client.control_prompts(checks, offline=True)
     async with asyncio.timeout(30), connection(shared) as client:
         target = "stdio:CorpHelp-MCP" if local_stdio else config.MCP_URL

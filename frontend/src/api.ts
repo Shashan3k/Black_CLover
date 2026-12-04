@@ -68,7 +68,7 @@ export interface Finding {
 }
 export interface Scan {
   id: number
-  source: 'live' | 'synthetic' | 'assistant'
+  source: 'live' | 'synthetic' | 'assistant' | 'feedback_scenario'
   target_url: string
   policy_mode: string
   policy_snapshot: Policy
@@ -77,7 +77,8 @@ export interface Scan {
   risk_score: number | null
   traces: Trace[]
   findings: Finding[]
-  summary: { avg_latency_ms?: number | null; max_latency_ms?: number | null; scope: string; error?: string; deletion_policy?: string }
+  briefing?: Briefing | null
+  summary: { feedback_summary?: string; avg_latency_ms?: number | null; max_latency_ms?: number | null; scope: string; error?: string; deletion_policy?: string }
 }
 export interface Tool {
   schema_hash: string | null

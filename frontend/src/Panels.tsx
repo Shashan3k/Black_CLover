@@ -453,6 +453,10 @@ export function GuardDialog({ alert, close, inspect }: { alert: GuardAlert; clos
     <dialog ref={dialog} className="drawer guarddialog" role="dialog" aria-modal="true" aria-labelledby="guard-alert-title" onCancel={close}>
       <header><Shield className="critical" /><button className="closebtn" onClick={close} aria-label="Dismiss alert"><X /></button></header>
       <h2 id="guard-alert-title">{alert.briefing?.headline ?? 'Plugin Rug-Pull Detected'}</h2>
+      {alert.kind === 'scan' && alert.scan.summary.feedback_summary && <div className="incident">
+        <h3>Employee summary</h3><p>{alert.scan.summary.feedback_summary}</p>
+        <small>Protected file and email attempts are fixed sandbox permission checks.</small>
+      </div>}
       {alert.briefing && <div className="incident">
         <p role="alert">{alert.briefing.plain_english_summary}</p>
         <h3>Observed sequence</h3><ol>{alert.briefing.attack_chain.map((s, i) => <li key={i}>{s}</li>)}</ol>

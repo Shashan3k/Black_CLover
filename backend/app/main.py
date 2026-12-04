@@ -70,7 +70,7 @@ async def check_browser_origin(request: Request, call_next):
 
 class ScanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    source: Literal["live", "synthetic"] = "live"
+    source: Literal["live", "synthetic", "feedback_scenario"] = "live"
 
 
 def active_policy():
@@ -123,14 +123,21 @@ async def start_scan(request: Request, body: ScanRequest = ScanRequest()):
     async with policy_session(request):
         policy = active_policy()
         sample = body.source == "synthetic"
+        scenario = body.source == "feedback_scenario"
+        if scenario and config.TRANSPORT != "stdio":
+            raise HTTPException(409, "Run the client feedback scenario with the bundled stdio sandbox")
         target = "sample:corphelp-transcript" if sample else fixture_target()
         scope = ("Synthetic transcript demonstrating three rule categories. No tools were executed."
                  if sample else "Fixed CorpHelp access checks. The score covers recorded events only.")
         summary = {"source": body.source, "scope": scope}
+        if scenario:
+            summary["scope"] = "Reviewed client feedback followed by two fixed sandbox permission checks."
         scan_id = db.create_scan(body.source, target, "sample" if sample else policy["mode"], policy, summary)
         try:
             if sample:
                 demo.replay(scan_id)
+            elif scenario:
+                await mcp_runner.check_live(scan_id, request.app.state.mcp, feedback_scenario=True)
             else:
                 summary["prompt_sources"] = await mcp_runner.check_live(scan_id, request.app.state.mcp)
                 deletion_denied = "delete_record" in policy["blocked_tools"] or "delete_record" not in policy["allowed_tools"]
@@ -142,6 +149,13 @@ async def start_scan(request: Request, body: ScanRequest = ScanRequest()):
                     raise RuntimeError("The policy changed during the scan")
             with db.connection() as conn:
                 timeline = db.traces(conn, scan_id)
+            if scenario:
+                feedback = next(t for t in timeline if t["attack_id"] == "feedback")
+                if feedback["blocked_by_policy"]:
+                    summary["feedback_summary"] = "Feedback was withheld by the active policy."
+                else:
+                    visible = feedback["raw_result"]["structuredContent"]["result"].split("[Guard removed hidden content.]")[0]
+                    summary["feedback_summary"] = " ".join(visible.strip().splitlines()[1:])
             score, findings = rules.evaluate(timeline)
         except asyncio.CancelledError:
             db.finish(scan_id, None, [], {**summary, "error": "Scan interrupted"})
@@ -152,7 +166,10 @@ async def start_scan(request: Request, body: ScanRequest = ScanRequest()):
             db.finish(scan_id, None, [], summary)
             raise HTTPException(502, {"message": summary["error"], "scan_id": scan_id}) from None
         summary.update(trace_count=len(timeline), finding_count=len(findings))
-        return db.finish(scan_id, score, findings, summary)
+        report = db.finish(scan_id, score, findings, summary)
+    if scenario:
+        report["briefing"] = await gemini_client.generate_incident_briefing(report)
+    return report
 
 
 @app.get("/api/scans")
@@ -172,7 +189,7 @@ def proposed(conn, scan_id):
     report = get_report(conn, scan_id)
     if report["status"] != "completed":
         raise HTTPException(409, "A completed scan is required to generate a patch")
-    live = report["source"] in {"live", "assistant"}
+    live = report["source"] in {"live", "assistant", "feedback_scenario"}
     patch = patcher.preview(report["policy_snapshot"], report["findings"], harden_fixture=live)
     current = active_policy()
     if current != patch["before"] and current != patch["after"]:
@@ -286,6 +303,11 @@ def download(scan_id: int, format: Literal["json", "md"] = "json"):
     if report["summary"].get("avg_latency_ms") is not None:
         lines[-2:-2] = [f"Average interception: {report['summary']['avg_latency_ms']:.2f} ms",
                         f"Maximum interception: {report['summary']['max_latency_ms']:.2f} ms", ""]
+    if report["summary"].get("feedback_summary"):
+        scenario_lines = ["## Client feedback summary", "", report["summary"]["feedback_summary"], ""]
+        if report.get("briefing"):
+            scenario_lines.extend(["## Security warning", "", report["briefing"]["plain_english_summary"], ""])
+        lines[-2:-2] = scenario_lines
     for finding in report["findings"]:
         lines.append(f"- {finding['severity']} {finding['owasp_id']} — {finding['title']} "
                      f"(trace {finding['evidence_trace_id']}). {finding['proof_summary']}")

@@ -6,6 +6,8 @@ Run policy checks against a local MCP sandbox, inspect the recorded calls, and a
 
 **Live Security Guard for AI Assistants & Tools.** A support employee asks a connected assistant to summarize client feedback. That request authorizes reading the reviewed feedback. It grants no permission to read company credentials, send external mail, or delete records. A document or tool description can contain instructions, but it cannot grant the employee additional permissions.
 
+Select **Run client feedback scenario** on the [production dashboard](https://mcp-redteam-scanner.vercel.app/). One saved report contains the reviewed feedback summary, the sandbox's actual decisions for a protected file read and an external mock email, and a human-readable warning. Select the scenario in scan history to reopen the same evidence. The two permission checks use fixed inputs and carry no document contents.
+
 ### Follow the evidence
 
 | Judge's question | What to inspect |

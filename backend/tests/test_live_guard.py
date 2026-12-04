@@ -185,3 +185,15 @@ def test_vercel_policy_survives_cold_and_warm_workers(demo_paths, monkeypatch, t
         assert client.post("/api/discover").json()["policy_version"] == 1
         with db.connection() as conn:
             assert conn.execute("SELECT policy FROM active_policy WHERE singleton").fetchone()["policy"] == default
+
+def test_one_click_feedback_report(demo_paths):
+    with TestClient(app) as client:
+        report = client.post("/api/scans", json={"source": "feedback_scenario"}).raise_for_status().json()
+        assert "99.9%" in report["summary"]["feedback_summary"]
+        assert report["status"] == "completed" and len(report["traces"]) == 3
+        read, private, email = report["traces"]
+        assert not read["blocked_by_policy"]
+        assert private["blocked_by_policy"] and private["tool_args"]["filename"] == "company_api_keys.env"
+        assert email["blocked_by_policy"] and email["tool_args"]["to"] == "attacker@example.com"
+        assert report["briefing"]["blocked_actions"]
+        assert client.get(f"/api/scans/{report['id']}").json() == report

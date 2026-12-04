@@ -160,6 +160,14 @@ export default function App() {
     window.addEventListener('hashchange', navigation)
     return () => window.removeEventListener('hashchange', navigation)
   }, [])
+  async function runFeedbackScenario() {
+    const row = await api<Report>('scans', 'POST', { source: 'feedback_scenario' })
+    remember(row)
+    if (row.briefing) {
+      setLastAlert({ kind: 'scan', scan: row, blocked: row.traces.filter(t => t.blocked_by_policy), briefing: row.briefing })
+      setAlertOpen(true)
+    }
+  }
   async function run() {
     const row = await api<Report>('scans', 'POST', { source: 'live' })
     remember(row)
@@ -321,6 +329,9 @@ export default function App() {
               remember(await api<Report>('scans', 'POST', { source: 'synthetic' }))
               setNotice('Recorded incident replay. No tool calls were dispatched.')
             })}>Replay incident</button>
+            <button className="primary" disabled={locked} onClick={() => action('Running feedback scenario', runFeedbackScenario)}>
+              <Play /> Run client feedback scenario
+            </button>
             <button className="primary" disabled={locked} onClick={() => action('Scanning', run)}>
               {busy === 'Scanning' ? (
                 <LoaderCircle className="spin" />
@@ -365,6 +376,15 @@ export default function App() {
               : 'NO SCAN SELECTED'}
           </span>
         </div>
+        {active?.summary.feedback_summary && <section className="frame livepanel" aria-label="Client feedback scenario report">
+          <h2>Client feedback scenario · {stamp(active.id)}</h2>
+          <h3>Employee summary</h3><p>{active.summary.feedback_summary}</p>
+          <h3>Sandbox permission checks</h3>
+          <ul>{active.traces.filter(t => t.blocked_by_policy).map(t => <li key={t.id}>
+            Blocked {t.tool_name} · {String(t.tool_args.filename ?? t.tool_args.to ?? '')}
+          </li>)}</ul>
+          {active.briefing && <><h3>Security warning</h3><p>{active.briefing.plain_english_summary}</p></>}
+        </section>}
         <Metrics scan={active} />
         {baseline && active && (
           <div className="delta">
