@@ -177,6 +177,7 @@ def test_vercel_policy_survives_cold_and_warm_workers(demo_paths, monkeypatch, t
     second = tmp_path / "cold-worker" / "policy.json"
     monkeypatch.setattr(config, "POLICY_PATH", second)
     with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 200
         assert json.loads(second.read_bytes())["version"] == 2
         assert not client.post(path).json()["changed"]
         assert client.post("/api/demo/reset").json()["version"] == 1
