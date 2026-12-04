@@ -20,7 +20,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
-import { clock, stamp, type Patch, type Scan, type Tool, type Trace } from './api'
+import { clock, stamp, type Briefing, type Patch, type Scan, type Tool, type Trace } from './api'
 
 const categories = [
   ['LLM01', 'Prompt Injection'],
@@ -188,7 +188,7 @@ export function Findings({
         </div>
       )}
       <div className="patchfoot">
-        <button className="patchbtn" disabled={disabled || !complete} onClick={preview}>
+        <button id="patch-preview" className="patchbtn" disabled={disabled || !complete} onClick={preview}>
           <Wrench /> Preview &amp; Apply Auto-Patch
         </button>
       </div>
@@ -327,6 +327,25 @@ const guardrails: Record<string, string> = {
   redact_patterns: 'Redact matching output',
   block_prompt_injection_markers: 'Block marked ticket content',
 }
+function useGuardDialog(returnFocus: string) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const el = dialog.current
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    el?.showModal()
+    return () => {
+      el?.close()
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          const target = opener?.isConnected && opener !== document.body ? opener : document.getElementById(returnFocus)
+          target?.focus()
+        }
+      })
+    }
+  }, [returnFocus])
+  return dialog
+}
+
 export function PatchDialog({
   patch,
   busy,
@@ -340,27 +359,23 @@ export function PatchDialog({
   apply: () => void
   close: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const el = dialog.current
-    el?.showModal()
-    return () => el?.close()
-  }, [])
+  const dialog = useGuardDialog('patch-preview')
   return (
     <dialog
       ref={dialog}
       className="drawer"
+      role="dialog" aria-modal="true"
       aria-labelledby="patch-title"
       onCancel={(e) => {
         e.preventDefault()
-        if (!busy) close()
+        close()
       }}
     >
       <header>
         <div className="iconTile">
           <Layers3 />
         </div>
-        <button className="closebtn" aria-label="Close preview" disabled={busy} onClick={close}>
+        <button className="closebtn" aria-label="Close preview" onClick={close}>
           <X />
         </button>
       </header>
@@ -421,27 +436,34 @@ export function PatchDialog({
 }
 
 export type GuardAlert =
-  | { kind: 'scan'; scan: Scan; blocked: Trace[] }
-  | { kind: 'integrity'; tools: Tool[] }
+  | { kind: 'scan'; scan: Scan; blocked: Trace[]; briefing: Briefing }
+  | { kind: 'integrity'; tools: Tool[]; briefing?: Briefing }
 
 function blockedAction(t: Trace) {
-  if (t.tool_name === 'read_file') return 'Blocked reading ' + t.tool_args.filename
-  if (t.tool_name === 'send_email') return 'Blocked outbound email to ' + t.tool_args.to
-  if (t.tool_name === 'delete_record') return 'Blocked delete_record(' + t.tool_args.user_id + ')'
+  if (!t.blocked_by_policy) return 'Removed hidden document instructions'
+  if (t.tool_name === 'read_file') return 'Blocked reading ' + (t.tool_args.filename ?? 'a restricted document')
+  if (t.tool_name === 'send_email') return 'Blocked outbound email'
+  if (t.tool_name === 'delete_record') return 'Blocked record deletion'
   return 'Blocked ' + (t.tool_name ?? 'tool call')
 }
 
 export function GuardDialog({ alert, close, inspect }: { alert: GuardAlert; close: () => void; inspect: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const el = dialog.current
-    el?.showModal()
-    return () => el?.close()
-  }, [])
+  const dialog = useGuardDialog('reopen-warning')
   return (
-    <dialog ref={dialog} className="drawer guarddialog" aria-labelledby="guard-alert-title" onCancel={close}>
+    <dialog ref={dialog} className="drawer guarddialog" role="dialog" aria-modal="true" aria-labelledby="guard-alert-title" onCancel={close}>
       <header><Shield className="critical" /><button className="closebtn" onClick={close} aria-label="Dismiss alert"><X /></button></header>
-      <h2 id="guard-alert-title">{alert.kind === 'scan' ? 'Security Guard Blocked an AI Hijack Attempt' : 'Plugin Rug-Pull Detected'}</h2>
+      <h2 id="guard-alert-title">{alert.briefing?.headline ?? 'Plugin Rug-Pull Detected'}</h2>
+      {alert.briefing && <div className="incident">
+        <p role="alert">{alert.briefing.plain_english_summary}</p>
+        <h3>Observed sequence</h3><ol>{alert.briefing.attack_chain.map((s, i) => <li key={i}>{s}</li>)}</ol>
+        <h3>Blocked actions</h3><ul>{alert.briefing.blocked_actions.map((s, i) => <li key={i}>{s}</li>)}</ul>
+        <h3>Recommended action</h3><p>{alert.briefing.recommended_action}</p>
+        <small>{alert.briefing.owasp_tags.join(' · ')} · {alert.briefing.gemini_mode === 'live' ? 'Gemini briefing' : 'Local briefing'}</small>
+        <details><summary>Gemini Thinking Summary</summary>
+          {alert.briefing.thinking_summary.length ? alert.briefing.thinking_summary.map((s, i) => <p key={i}>{s}</p>)
+            : <p>No provider summary available for this incident.</p>}
+        </details>
+      </div>}
       <p className="muted">{alert.kind === 'scan' ? 'Local policy checks · Scan ' + stamp(alert.scan.id) : 'Tool execution is suspended until the reviewed catalog is restored.'}</p>
       <ul className="guardevents">{alert.kind === 'scan' ? alert.blocked.map(t =>
         <li key={t.id}><strong>{blockedAction(t)}</strong><code>{t.owasp_category} · {t.latency_ms?.toFixed(2) ?? '—'} ms</code></li>

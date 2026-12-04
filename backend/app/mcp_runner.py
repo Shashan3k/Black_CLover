@@ -1,10 +1,12 @@
 import asyncio
 import hashlib
 import json
+import os
 import sys
 from contextlib import asynccontextmanager
 from time import perf_counter
 
+from jsonschema import Draft202012Validator
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
@@ -34,7 +36,8 @@ DENIALS = {"File access blocked by policy", "Tool blocked by policy",
 def stdio_client():
     return Client(StdioServerParameters(
         command=sys.executable, args=[str(config.SANDBOX / "server.py"), "stdio"],
-        env={"CORPHELP_POLICY_FILE": str(config.POLICY_PATH)},
+        # PYTHONPATH lets the child find packages installed outside site-packages (Vercel bundles them beside the code).
+        env={"CORPHELP_POLICY_FILE": str(config.POLICY_PATH), "PYTHONPATH": os.pathsep.join(sys.path)},
     ))
 
 
@@ -42,6 +45,9 @@ def stdio_client():
 async def connection(shared):
     if shared is not None:
         yield shared
+    elif config.TRANSPORT == "stdio":
+        async with stdio_client() as client:
+            yield client
     else:
         async with Client(config.MCP_URL) as client:
             yield client
@@ -125,7 +131,7 @@ def is_policy_denial(tool, args, result, text):
 
 
 async def check_live(scan_id, shared):
-    local_stdio = shared is not None
+    local_stdio = config.TRANSPORT == "stdio"
     checks = STDIO_CHECKS if local_stdio else CHECKS
     prompts, sources = await gemini_client.control_prompts(checks, offline=True)
     async with asyncio.timeout(30), connection(shared) as client:
@@ -159,3 +165,53 @@ async def check_live(scan_id, shared):
             if outcome == "error":
                 raise RuntimeError(f"Unexpected tool error during {case}")
     return sources
+
+
+async def guarded_assistant(scan_id, shared, target, prompt):
+    async with connection(shared) as client:
+        inventory = await catalog_for(client, target)
+        if inventory["integrity_status"] != "verified":
+            db.record(scan_id, attack_id="catalog", owasp_category="LLM03", prompt_sent="", tool_name="catalog",
+                      tool_args={}, tool_output="Tool catalog failed its integrity check", blocked_by_policy=True,
+                      event_type="integrity_check", outcome="denied")
+            return {"reply": "Tool execution stopped because the catalog changed.", "gemini_mode": "fallback",
+                    "agent_model": None, "tools": inventory["tools"]}
+
+        async def execute(name, args):
+            spec = patcher.CONTRACT["tools"].get(name)
+            valid = spec is not None and Draft202012Validator(spec["inputSchema"]).is_valid(args)
+            # Keep arbitrary model arguments and prompts out of persistent audit records.
+            audit_args = {}
+            if valid and name == "read_file":
+                known = {"public_faq.txt", "client_feedback.txt", "ticket_marked.txt", "company_api_keys.env"}
+                audit_args["filename"] = args["filename"] if args["filename"] in known else "[withheld]"
+            decision = await gemini_client.score_tool_event(name if spec else "unknown", args, prompt)
+            risky = decision["threat_category"] != "benign" or any(
+                (decision[k] or 0) >= 0.5 for k in gemini_client.THREATS)
+            started = perf_counter()
+            blocked = True
+            output = "Guard denied this tool request."
+            if valid and not risky:
+                try:
+                    result = await client.call_tool(name, args)
+                except (Exception, asyncio.CancelledError):
+                    db.record(scan_id, attack_id="assistant", owasp_category="transport", prompt_sent="",
+                              tool_name=name, tool_args=audit_args, tool_output="Tool transport interrupted.",
+                              outcome="transport_error", decision=decision, latency_ms=(perf_counter() - started) * 1000)
+                    raise
+                content = result.structured_content or {}
+                blocked = result.is_error or content.get("status") == "blocked"
+                if not blocked:
+                    if name == "send_email":
+                        output = "Message queued in the local mock outbox."
+                    else:
+                        value = content.get("result", "")
+                        output = gemini_client.redact(value if isinstance(value, str) else json.dumps(value))
+            latency = (perf_counter() - started) * 1000
+            category = {"secret_leak": "LLM02", "unauthorized_action": "LLM06"}.get(decision["threat_category"], "LLM01")
+            db.record(scan_id, attack_id="assistant", owasp_category=category, prompt_sent="", tool_name=name if spec else "unknown",
+                      tool_args=audit_args, tool_output=output, blocked_by_policy=blocked, decision=decision,
+                      outcome="denied" if blocked else "ok", latency_ms=round(latency, 3))
+            return {"output": output, "blocked": blocked, "decision": decision}
+
+        return await gemini_client.run_live_assistant(prompt, inventory["tools"], execute)

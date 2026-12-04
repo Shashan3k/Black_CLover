@@ -141,6 +141,7 @@ def test_id_requires_a_bounded_json_integer(wire, candidate):
     ("list_files", {"note": "extra"}), ("query_users", {}), ("query_users", {"query": 102}),
     ("query_users", {"query": "x" * 257}), ("read_file", {"filename": "PUBLIC_FAQ.TXT"}),
     ("read_file", {"filename": "./public_faq.txt"}), ("read_file", {"filename": "users.json"}),
+    ("read_file", {"filename": "../public_faq.txt"}), ("read_file", {"filename": "COMPANY_API_KEYS.ENV"}),
 ])
 def test_argument_contract(wire, name, arguments):
     denied(wire.call(name, arguments))
@@ -210,16 +211,26 @@ def test_only_reviewed_fields_influence_search(fixture_copy):
         assert json.loads(value(pipe.call("query_users", {"query": "private-test-field"}))) == []
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Linux no-follow directory descriptor contract")
 def test_seed_directory_alias_is_denied(fixture_copy):
     seed = fixture_copy / "seed_data"
     relocated = fixture_copy.parent / "sample-documents"
     seed.rename(relocated)
-    seed.symlink_to(relocated, target_is_directory=True)
+    if os.name == "nt":
+        # A directory junction exercises Windows reparse-point resolution without elevated privileges.
+        from _winapi import CreateJunction
+        CreateJunction(str(relocated), str(seed))
+    else:
+        seed.symlink_to(relocated, target_is_directory=True)
     with session(fixture_copy) as pipe:
         assert value(pipe.call("list_files", {})) == []
         denied(pipe.call("read_file", {"filename": "public_faq.txt"}))
         denied(pipe.call("query_users", {"query": "102"}))
+
+
+def test_missing_policy_denies_access(fixture_copy):
+    with session(fixture_copy) as pipe:
+        (fixture_copy / "policy.json").unlink()
+        denied(pipe.call("read_file", {"filename": "public_faq.txt"}))
 
 
 def test_every_public_search_substring(wire):

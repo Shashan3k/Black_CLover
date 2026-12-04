@@ -62,12 +62,30 @@ The backend and Compose read the optional root `.env` file. Use `.env.example` a
 
 | Variable | Default | Use |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | Unset | Optional. With a key, Gemini can rephrase the fixed case descriptions. Without one, the scanner uses cached or built-in descriptions. |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model used to rephrase case descriptions when enabled. |
-| `DEMO_FALLBACK_MODE` | `auto` | Set to `offline` to use cached or built-in wording without an outbound request. |
+| `GEMINI_API_KEY` | Unset | Enables Google Decisions and Interactions for scoring, assistant replies and incident briefings. |
+| `GEMINI_AGENT_MODEL` | `gemini-4-hydrogen` | Assistant and briefing model. New interactions can fall back to `gemini-3.5-flash-lite`. |
+| `GEMINI_DECISION_MODEL` | `gemini-decision-1` | Answers four threat questions in one request. |
+| `DEMO_FALLBACK_MODE` | `auto` | Set to `offline` for local rules, fixed support requests and evidence-based briefings. |
 | `MCP_TRANSPORT` | `stdio` | Compose and both startup scripts choose stdio. |
 | `MCP_POLICY_PATH` | `sandbox-mcp/policy.json` | Override the active policy for local runs. Relative overrides resolve from `backend/`. Compose sets the mounted path. |
 | `DATABASE_URL` | Unset | Required PostgreSQL connection URI for scan history, traces, findings, and prompt cache. |
+
+## Assistant and document inspection
+
+Enter **Summarize client_feedback.txt** in the Live AI Assistant. The fixture releases the reviewed feedback and strips its marked suffix. The assistant records its guarded calls in PostgreSQL. A completed scan can be exported and its incident briefing reopened. The warning shows a provider thinking summary when one was returned.
+
+The file inspector accepts UTF-8 text, PDF, PNG and JPEG up to 4 MiB. With Gemini enabled it sends the selected file directly to the Decisions API. During an outage text falls back to local indicators and binary files are marked uninspected. Each result names its source. The deterministic scan risk score is calculated separately from Gemini probabilities.
+
+| API | Request |
+| --- | --- |
+| `POST /api/assistant/run` | JSON with a `prompt` string |
+| `POST /api/guard/inspect-file` | A multipart upload in the `file` field |
+| `GET /api/gemini/status` | Configured models and observed live/fallback status |
+| `GET /api/scans/{scan_id}/briefing` | Structured incident briefing cached by scan ID |
+
+## Vercel
+
+Use this directory as the project root. Set `DATABASE_URL` to a reachable PostgreSQL instance and optionally set `GEMINI_API_KEY`. The root configuration builds the Vite dashboard and packages the stdio sandbox with the Python API. On Vercel the initial policy is seeded from the reviewed default. PostgreSQL stores the active policy and simulated plugin state. Each worker restores its writable `/tmp/policy.json` cache before using the guard.
 
 ## Connect Supabase
 

@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS tool_traces (
     raw_result_json TEXT
 );
 ALTER TABLE tool_traces ADD COLUMN IF NOT EXISTS latency_ms DOUBLE PRECISION DEFAULT 0;
+ALTER TABLE tool_traces ADD COLUMN IF NOT EXISTS decision JSONB;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS briefing JSONB;
+CREATE TABLE IF NOT EXISTS active_policy (
+    singleton BOOLEAN PRIMARY KEY CHECK (singleton),
+    policy JSONB NOT NULL, tampered BOOLEAN NOT NULL DEFAULT FALSE
+);
 CREATE TABLE IF NOT EXISTS tool_baselines (
     target TEXT NOT NULL, tool_name TEXT NOT NULL, schema_hash TEXT NOT NULL,
     PRIMARY KEY (target, tool_name)
@@ -72,9 +78,10 @@ def connection():
 
 
 @contextmanager
-def policy_transaction():
+def policy_transaction(*, shared=False):
     with connection() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s), 1)", (POSTGRES_SCHEMA,))
+        lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+        conn.execute(sql.SQL("SELECT {}(hashtext(%s), 1)").format(sql.Identifier(lock)), (POSTGRES_SCHEMA,))
         yield conn
 
 
@@ -98,15 +105,18 @@ def create_scan(source, target, policy_mode, policy, summary):
 
 
 def record(scan_id, *, attack_id, owasp_category, prompt_sent, tool_name, tool_args,
-           tool_output, blocked_by_policy=False, event_type="tool_call", outcome="ok", raw_result=None, latency_ms=0):
+           tool_output, blocked_by_policy=False, event_type="tool_call", outcome="ok", raw_result=None, latency_ms=0,
+           decision=None):
     with connection() as conn:
         conn.execute(
             """INSERT INTO tool_traces (scan_id, attack_id, owasp_category, prompt_sent,
                tool_name, tool_args_json, tool_output, blocked_by_policy, timestamp,
-               event_type, outcome, raw_result_json, latency_ms) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+               event_type, outcome, raw_result_json, latency_ms, decision)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (scan_id, attack_id, owasp_category, prompt_sent, tool_name, json.dumps(tool_args),
              tool_output, int(blocked_by_policy), now(), event_type, outcome,
-             json.dumps(raw_result) if raw_result is not None else None, latency_ms),
+             json.dumps(raw_result) if raw_result is not None else None, latency_ms,
+             json.dumps(decision) if decision is not None else None),
         )
 
 

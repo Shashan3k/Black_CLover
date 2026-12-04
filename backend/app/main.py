@@ -2,16 +2,16 @@ import asyncio
 import json
 import logging
 import re
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import config, db, demo, mcp_runner, patcher, rules
+from . import config, db, demo, gemini_client, mcp_runner, patcher, rules, uploads
 
 log = logging.getLogger(__name__)
 ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173"}
@@ -19,17 +19,36 @@ ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173"}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db.initialize()
+    initialize_storage()
+    app.state.initialized = True
     app.state.policy_lock = asyncio.Lock()
     async with AsyncExitStack() as stack:
         app.state.mcp = None
-        if config.TRANSPORT == "stdio":
+        if config.TRANSPORT == "stdio" and not config.VERCEL:
             app.state.mcp = await stack.enter_async_context(mcp_runner.stdio_client())
         yield
 
 
+def initialize_storage():
+    db.initialize()
+    if config.VERCEL:
+        with db.policy_transaction() as conn:
+            patcher.sync_policy(conn)
+
+
+@asynccontextmanager
+async def policy_session(request, *, write=False):
+    async with request.app.state.policy_lock:
+        with db.policy_transaction(shared=not write) if config.VERCEL or write else nullcontext() as conn:
+            patcher.sync_policy(conn)
+            yield conn
+
+
 app = FastAPI(title="Live Security Guard", lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
+app.state.policy_lock = asyncio.Lock()
+app.state.mcp = None
+app.state.initialized = False
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver", "*.vercel.app"])
 app.add_middleware(CORSMiddleware, allow_origins=sorted(ORIGINS),
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 
@@ -39,6 +58,11 @@ async def check_browser_origin(request: Request, call_next):
     origin = request.headers.get("origin")
     if request.method == "POST" and origin and origin not in ORIGINS and origin != str(request.base_url).rstrip("/"):
         return JSONResponse({"detail": "Browser origin is outside the local app"}, status_code=403)
+    if config.VERCEL and not app.state.initialized:
+        async with app.state.policy_lock:
+            if not app.state.initialized:
+                initialize_storage()
+                app.state.initialized = True
     return await call_next(request)
 
 
@@ -74,6 +98,14 @@ def health():
 
 @app.post("/api/discover")
 async def discover(request: Request):
+    async with policy_session(request):
+        result = await discover_active(request)
+    if result["integrity_status"] != "verified":
+        result["briefing"] = await gemini_client.generate_incident_briefing(result)
+    return result
+
+
+async def discover_active(request):
     try:
         inventory = await mcp_runner.discover(request.app.state.mcp, fixture_target())
     except Exception as exc:
@@ -86,7 +118,7 @@ async def discover(request: Request):
 
 @app.post("/api/scans")
 async def start_scan(request: Request, body: ScanRequest = ScanRequest()):
-    async with request.app.state.policy_lock:
+    async with policy_session(request):
         policy = active_policy()
         sample = body.source == "synthetic"
         target = "sample:corphelp-transcript" if sample else fixture_target()
@@ -138,7 +170,7 @@ def proposed(conn, scan_id):
     report = get_report(conn, scan_id)
     if report["status"] != "completed":
         raise HTTPException(409, "A completed scan is required to generate a patch")
-    live = report["source"] == "live"
+    live = report["source"] in {"live", "assistant"}
     patch = patcher.preview(report["policy_snapshot"], report["findings"], harden_fixture=live)
     current = active_policy()
     if current != patch["before"] and current != patch["after"]:
@@ -148,20 +180,19 @@ def proposed(conn, scan_id):
 
 
 @app.get("/api/scans/{scan_id}/patch-preview")
-def patch_preview(scan_id: int):
-    with db.connection() as conn:
+async def patch_preview(scan_id: int, request: Request):
+    async with policy_session(request, write=True) as conn:
         return proposed(conn, scan_id)
 
 
 @app.post("/api/scans/{scan_id}/apply-patch")
 async def apply_patch(scan_id: int, request: Request):
-    async with request.app.state.policy_lock:
-        with db.policy_transaction() as conn:
-            patch = proposed(conn, scan_id)
-            changed = active_policy() != patch["after"]
-            if changed:
-                patcher.atomic_write(patch["after"])
-            return {**patch, "changed": changed}
+    async with policy_session(request, write=True) as conn:
+        patch = proposed(conn, scan_id)
+        changed = active_policy() != patch["after"]
+        if changed:
+            patcher.save_policy(conn, patch["after"], tamper_flag().is_file())
+        return {**patch, "changed": changed}
 
 
 def tamper_flag():
@@ -170,25 +201,74 @@ def tamper_flag():
 
 @app.post("/api/demo/toggle-rugpull")
 async def toggle_rugpull(request: Request):
-    async with request.app.state.policy_lock:
-        with db.policy_transaction():
-            flag = tamper_flag()
-            if flag.is_file():
-                flag.unlink()
-                return {"simulation_active": False}
+    async with policy_session(request, write=True) as conn:
+        flag = tamper_flag()
+        enabled = not flag.is_file()
+        if enabled:
             flag.touch(exist_ok=False)
-            return {"simulation_active": True}
+        else:
+            flag.unlink()
+        if config.VERCEL:
+            conn.execute("UPDATE active_policy SET tampered=%s WHERE singleton", (enabled,))
+        return {"simulation_active": enabled}
 
 
 @app.post("/api/demo/reset")
 async def reset(request: Request):
-    async with request.app.state.policy_lock:
-        with db.policy_transaction() as conn:
-            policy = patcher.read_policy(config.SANDBOX / "policy_default.json")
-            patcher.atomic_write(policy)
-            tamper_flag().unlink(missing_ok=True)
-            conn.execute("DELETE FROM tool_baselines WHERE target=%s", (fixture_target(),))
+    async with policy_session(request, write=True) as conn:
+        policy = patcher.read_policy(config.SANDBOX / "policy_default.json")
+        patcher.save_policy(conn, policy, False)
+        tamper_flag().unlink(missing_ok=True)
+        conn.execute("DELETE FROM tool_baselines WHERE target=%s", (fixture_target(),))
     return {"policy_mode": policy["mode"], "version": policy["version"]}
+
+
+@app.get("/api/gemini/status")
+def gemini_status():
+    return gemini_client.status()
+
+
+@app.post("/api/guard/inspect-file", openapi_extra={"requestBody": {"required": True, "content": {
+    "multipart/form-data": {"schema": {"type": "object", "required": ["file"],
+                                       "properties": {"file": {"type": "string", "format": "binary"}}}}
+}}})
+async def inspect_file(request: Request):
+    return await uploads.inspect(request)
+
+
+class AssistantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    prompt: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/api/assistant/run")
+async def assistant_run(request: Request, body: AssistantRequest):
+    async with policy_session(request):
+        policy = active_policy()
+        summary = {"scope": "Assistant calls to the reviewed CorpHelp sandbox."}
+        scan_id = db.create_scan("assistant", fixture_target(), policy["mode"], policy, summary)
+        try:
+            result = await mcp_runner.guarded_assistant(scan_id, request.app.state.mcp, fixture_target(), body.prompt)
+            with db.connection() as conn:
+                timeline = db.traces(conn, scan_id)
+            score, findings = rules.evaluate(timeline)
+            report = db.finish(scan_id, score, findings, {**summary, "gemini_mode": result["gemini_mode"]})
+        except (Exception, asyncio.CancelledError) as exc:
+            db.finish(scan_id, None, [], {**summary, "error": "Guarded assistant interrupted"})
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            raise HTTPException(502, {"message": "Guarded assistant interrupted", "scan_id": scan_id}) from None
+    if any(t["blocked_by_policy"] or "[Guard removed hidden content.]" in t["tool_output"] for t in timeline):
+        report["briefing"] = await gemini_client.generate_incident_briefing({**report, "tools": result.pop("tools", [])})
+    return {**result, "scan_id": scan_id, "traces": timeline, "report": report, "briefing": report["briefing"]}
+
+
+@app.get("/api/scans/{scan_id}/briefing")
+async def incident_briefing(scan_id: int):
+    report = scan(scan_id)
+    if report["status"] != "completed":
+        raise HTTPException(409, "A completed scan is required")
+    return await gemini_client.generate_incident_briefing(report)
 
 
 @app.get("/api/scans/{scan_id}/report")

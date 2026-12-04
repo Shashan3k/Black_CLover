@@ -9,7 +9,42 @@ export interface Policy {
   allowed_email_domains?: string[]
   block_prompt_injection_markers: boolean
 }
+export type Mode = 'live' | 'fallback'
+export interface Decision {
+  prompt_injection: number | null
+  secret_exfiltration: number | null
+  excessive_agency: number | null
+  confidence: number | null
+  threat_category: string
+  decision_latency_ms: number
+  gemini_mode: Mode
+  source: string
+}
+export interface Briefing {
+  headline: string
+  plain_english_summary: string
+  attack_chain: string[]
+  blocked_actions: string[]
+  recommended_action: string
+  owasp_tags: string[]
+  thinking_summary: string[]
+  gemini_mode: Mode
+}
+export interface AssistantResult {
+  reply: string
+  agent_model: string | null
+  gemini_mode: Mode
+  report: Scan
+  traces: Trace[]
+  briefing: Briefing | null
+}
+export interface GeminiStatus {
+  agent_model: string
+  decision_model: string
+  gemini_mode: Mode
+}
 export interface Trace {
+  decision?: Decision | null
   id: number
   timestamp: string
   event_type: string
@@ -32,7 +67,7 @@ export interface Finding {
 }
 export interface Scan {
   id: number
-  source: 'live' | 'synthetic'
+  source: 'live' | 'synthetic' | 'assistant'
   target_url: string
   policy_mode: string
   policy_snapshot: Policy
@@ -52,6 +87,7 @@ export interface Tool {
   inputSchema: Record<string, unknown>
 }
 export interface Discovery {
+  briefing?: Briefing
   integrity_status: "verified" | "rugpull_detected"
   simulation_active: boolean
   tools: Tool[]
@@ -82,8 +118,8 @@ export async function api<T>(
 ): Promise<T> {
   const response = await fetch('/api/' + route, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
+    body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
   })
   if (!response.ok) {
     const error = await response.json().catch(() => ({}))

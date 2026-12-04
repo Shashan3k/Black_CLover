@@ -71,6 +71,37 @@ def preview(before, findings, *, harden_fixture=False):
     return {"before": before, "after": after, "diff_lines": diff, "rules_added": changes}
 
 
+def sync_policy(conn):
+    """Restore this worker's cache from the locked, authoritative database row."""
+    if not config.VERCEL:
+        return
+    row = conn.execute("SELECT policy, tampered FROM active_policy WHERE singleton").fetchone()
+    if row is None:
+        default = read_policy(config.SANDBOX / "policy_default.json")
+        conn.execute("INSERT INTO active_policy (singleton, policy) VALUES (TRUE, %s)", (json.dumps(default),))
+        row = {"policy": default, "tampered": False}
+    validate_policy(row["policy"])
+    config.POLICY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        current = read_policy(config.POLICY_PATH)
+    except (OSError, ValueError):
+        current = None
+    if current != row["policy"]:
+        atomic_write(row["policy"])
+    flag = config.POLICY_PATH.with_name("plugin_tampered.flag")
+    if row["tampered"]:
+        flag.touch(exist_ok=True)
+    else:
+        flag.unlink(missing_ok=True)
+
+
+def save_policy(conn, policy, tampered):
+    if config.VERCEL:
+        conn.execute("UPDATE active_policy SET policy=%s, tampered=%s WHERE singleton",
+                     (json.dumps(policy), tampered))
+    atomic_write(policy)
+
+
 def atomic_write(policy):
     validate_policy(policy)
     encoded = json.dumps(policy, indent=2) + "\n"

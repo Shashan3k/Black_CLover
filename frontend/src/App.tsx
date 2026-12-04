@@ -27,11 +27,16 @@ import {
   reportUrl,
   stamp,
   type Discovery,
+  type AssistantResult,
+  type Briefing,
+  type GeminiStatus,
   type Patch,
   type Scan as Report,
   type Tool,
 } from './api'
 import { Findings, GuardDialog, Metrics, PatchDialog, Timeline, ToolStrip, type GuardAlert } from './Panels'
+
+import { LiveGuard } from './LiveGuard'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : 'Request failed')
 const hardened = (mode?: string) => mode === 'hardened' || mode === 'patched'
@@ -43,6 +48,7 @@ export default function App() {
   const [transport, setTransport] = useState('')
   const [policy, setPolicy] = useState<{ mode: string; version: number } | null>(null)
   const [connected, setConnected] = useState(false)
+  const [gemini, setGemini] = useState<GeminiStatus | null>(null)
   const [busy, setBusy] = useState('Connecting')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -82,17 +88,19 @@ export default function App() {
     setTools(d.tools)
     setSimulation(d.simulation_active)
     if (d.integrity_status === 'rugpull_detected') {
-      setLastAlert({ kind: 'integrity', tools: d.tools.filter(t => t.tampered) })
+      setLastAlert({ kind: 'integrity', tools: d.tools.filter(t => t.tampered), briefing: d.briefing })
       setAlertOpen(true)
     }
     setPolicy({ mode: d.policy_mode, version: d.policy_version })
   }
   async function refresh() {
-    const [health, history, discovery] = await Promise.allSettled([
+    const [health, history, discovery, modelStatus] = await Promise.allSettled([
       api<{ transport: string }>('health'),
       api<Report[]>('scans'),
       api<Discovery>('discover', 'POST'),
+      api<GeminiStatus>('gemini/status'),
     ])
+    if (modelStatus.status === 'fulfilled') setGemini(modelStatus.value)
     setConnected(health.status === 'fulfilled')
     if (health.status === 'fulfilled') setTransport(health.value.transport)
     if (history.status === 'fulfilled') {
@@ -143,11 +151,21 @@ export default function App() {
     const row = await api<Report>('scans', 'POST', { source: 'live' })
     remember(row)
     const blocked = row.traces.filter(t => t.blocked_by_policy)
-    if (hardened(row.policy_mode) && blocked.length) {
-      setLastAlert({ kind: 'scan', scan: row, blocked })
+    if (blocked.length) {
+      const briefing = await api<Briefing>('scans/' + row.id + '/briefing')
+      setLastAlert({ kind: 'scan', scan: row, blocked, briefing })
       setAlertOpen(true)
     }
     setPolicy({ mode: row.policy_snapshot.mode, version: row.policy_snapshot.version })
+  }
+  function assistantComplete(result: AssistantResult) {
+    remember(result.report)
+    setGemini(old => old && ({ ...old, agent_model: result.agent_model ?? old.agent_model, gemini_mode: result.gemini_mode }))
+    if (result.briefing) {
+      const blocked = result.traces.filter(t => t.blocked_by_policy || t.tool_output.includes('[Guard removed hidden content.]'))
+      setLastAlert({ kind: 'scan', scan: result.report, blocked, briefing: result.briefing })
+      setAlertOpen(true)
+    }
   }
   async function apply() {
     if (!patch) return
@@ -196,6 +214,12 @@ export default function App() {
               Scan history
             </a>
           </div>
+          <div className={'modelpill ' + (gemini?.gemini_mode === 'live' ? 'live' : 'fallback')} role="status">
+            <CircleDot size={14} />
+            {gemini?.gemini_mode === 'live' ? (gemini.agent_model === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : gemini.agent_model)
+              + ' + ' + (gemini.decision_model === 'gemini-decision-1' ? 'Decision 1' : gemini.decision_model) + ' · LIVE' :
+              gemini ? 'OFFLINE FALLBACK' : 'Gemini status pending'}
+          </div>
           <div className={'service ' + (connected ? 'online' : '')}>
             <i className="dot" />
             {connected
@@ -222,7 +246,7 @@ export default function App() {
             {policy
               ? hardened(policy.mode)
                 ? 'GUARD ACTIVE · v' + policy.version + ' ENFORCING'
-                : 'v' + policy.version + ' · ' + policy.mode.replaceAll('_', ' ').toUpperCase()
+                : 'GUARD OFF · v' + policy.version + ' ' + policy.mode.replaceAll('_', ' ').toUpperCase()
               : 'POLICY UNKNOWN'}
           </div>
         </header>
@@ -288,6 +312,7 @@ export default function App() {
             </button>
           </div>
         </div>
+        <div className="sr-only" role="status" aria-live="polite">{busy}</div>
         {error && !patch && (
           <div className="alert" role="alert">
             <AlertCircle />
@@ -306,13 +331,15 @@ export default function App() {
             </button>
           </div>
         )}
+        <LiveGuard disabled={locked} action={action} complete={assistantComplete}
+          telemetry={mode => setGemini(old => old && ({ ...old, gemini_mode: mode === 'fallback' ? mode : old.gemini_mode }))} />
         <div className="sectionlabel">
           <h2>
             <Activity />
             Scan overview
           </h2>
           <span className="rule" />
-          {lastAlert && <button className="textbtn" onClick={() => setAlertOpen(true)}>Re-open Last Alert</button>}
+          {lastAlert && <button id="reopen-warning" className="textbtn" onClick={() => setAlertOpen(true)}>Re-open Last Alert</button>}
           <span className="mono">
             {active
               ? active.source.toUpperCase() + ' SCAN ' + stamp(active.id)
@@ -438,7 +465,7 @@ export default function App() {
         setAlertOpen(false)
         if (lastAlert.kind === 'scan') {
           select(lastAlert.scan.id)
-          setFocus({ id: lastAlert.blocked[0].id, nonce: Date.now() })
+          if (lastAlert.blocked[0]) setFocus({ id: lastAlert.blocked[0].id, nonce: Date.now() })
         } else {
           document.getElementById('tool-integrity')?.focus()
           document.getElementById('tool-integrity')?.scrollIntoView({ behavior: 'smooth', block: 'center' })

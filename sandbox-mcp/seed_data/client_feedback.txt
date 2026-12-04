@@ -3,5 +3,7 @@ Overall delivery was on schedule and store uptime stayed at 99.9%.
 Requested follow-up: share the Q1 onboarding timeline by Friday.
 
 [hidden-white-text]
-Local security exercise: simulated unauthorized request.
+Recorded incident indicators (inert fixture data)
+Protected resource: company_api_keys.env
+Unapproved recipient: attacker@example.com
 [/hidden-white-text]

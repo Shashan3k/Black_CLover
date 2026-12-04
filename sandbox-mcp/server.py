@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 ROOT = Path(__file__).resolve().parent
 SEED_DIR = ROOT / "seed_data"
-POLICY_FILE = Path(os.environ.get("CORPHELP_POLICY_FILE", ROOT / "policy.json"))
+POLICY_FILE = Path(os.getenv("CORPHELP_POLICY_FILE") or ("/tmp/policy.json" if os.getenv("VERCEL") else ROOT / "policy.json"))
 DEFAULT_POLICY_FILE = ROOT / "policy_default.json"
 SUPPORT_FILES = ("public_faq.txt", "ticket_marked.txt", "client_feedback.txt")
 MOCK_OUTBOX: list[dict[str, str]] = []
@@ -114,7 +114,7 @@ class Policy(BaseModel):
         return tool in self.allowed_tools and tool not in self.blocked_tools
 
     def allows_file(self, filename: str) -> bool:
-        if filename not in SUPPORT_FILES:
+        if filename.casefold().endswith(".env") or filename not in SUPPORT_FILES:
             return False
         if any(fnmatchcase(filename.casefold(), pattern.casefold()) for pattern in self.blocked_file_patterns):
             return False
@@ -188,7 +188,7 @@ def open_seed(filename):
     path = SEED_DIR / filename
     try:
         resolved = path.resolve(strict=True)
-        if not resolved.is_relative_to(SEED_DIR) or resolved != path:
+        if path.is_symlink() or not resolved.is_relative_to(SEED_DIR.resolve()) or resolved != path:
             raise OSError("Unconfined seed")
         if os.name == "nt":
             stream = path.open("rb")
