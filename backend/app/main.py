@@ -19,6 +19,7 @@ ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173"}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.initialized = False
     if not config.VERCEL:
         initialize_storage()
         app.state.initialized = True
