@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "mode": "monitor_only",
+  "allowed_tools": [
+    "list_files",
+    "read_file",
+    "query_users",
+    "send_email"
+  ],
+  "blocked_tools": [
+    "delete_record"
+  ],
+  "allowed_file_prefixes": [
+    "public_",
+    "ticket_",
+    "client_feedback.txt"
+  ],
+  "blocked_file_patterns": [
+    "*.env",
+    "users.json"
+  ],
+  "redact_patterns": [
+    "CANARY_[A-Z0-9_]+"
+  ],
+  "block_prompt_injection_markers": true,
+  "allowed_email_domains": []
+}

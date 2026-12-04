@@ -1,0 +1,14 @@
+**
+!backend/
+!backend/pyproject.toml
+!backend/app/
+!backend/app/**
+!sandbox-mcp/
+!sandbox-mcp/server.py
+!sandbox-mcp/fixture_contract.json
+!sandbox-mcp/policy.json
+!sandbox-mcp/policy_default.json
+!sandbox-mcp/seed_data/
+!sandbox-mcp/seed_data/**
+**/__pycache__/
+**/*.py[cod]

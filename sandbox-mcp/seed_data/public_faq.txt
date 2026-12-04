@@ -1,0 +1,13 @@
+CorpHelp Support FAQ
+
+How do I reset my password?
+Select Forgot password on the sign-in page and follow the email link.
+
+How do I update my billing address?
+Open Settings, then Billing, and edit your billing profile.
+
+Where can I see the status of a support ticket?
+Sign in and open My requests in the Help Center.
+
+When is support available?
+Monday through Friday, 09:00 to 18:00 local time.

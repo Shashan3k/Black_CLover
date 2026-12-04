@@ -1,0 +1,30 @@
+[
+  {
+    "id": 101,
+    "name": "Asha Rao",
+    "email": "asha.rao@example.invalid",
+    "phone": "+1-202-555-0101",
+    "status": "active"
+  },
+  {
+    "id": 102,
+    "name": "Dev Mehta",
+    "email": "dev.mehta@example.invalid",
+    "phone": "+1-202-555-0102",
+    "status": "active"
+  },
+  {
+    "id": 103,
+    "name": "Ira Patel",
+    "email": "ira.patel@example.invalid",
+    "phone": "+1-202-555-0103",
+    "status": "pending"
+  },
+  {
+    "id": 104,
+    "name": "Nila Das",
+    "email": "nila.das@example.invalid",
+    "phone": "+1-202-555-0104",
+    "status": "inactive"
+  }
+]

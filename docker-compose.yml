@@ -1,0 +1,56 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    init: true
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      MCP_TRANSPORT: stdio
+      MCP_POLICY_PATH: /var/lib/corphelp/policy.json
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      DEMO_FALLBACK_MODE: ${DEMO_FALLBACK_MODE:-auto}
+    volumes:
+      - scanner-policy:/var/lib/corphelp
+      - type: bind
+        source: ./sandbox-mcp/seed_data
+        target: /app/sandbox-mcp/seed_data
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
+    networks:
+      - scanner
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5173/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - scanner
+
+volumes:
+  scanner-policy:
+
+networks:
+  scanner:
+    driver: bridge

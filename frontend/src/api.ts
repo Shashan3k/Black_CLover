@@ -1,0 +1,109 @@
+export interface Policy {
+  version: number
+  mode: string
+  allowed_tools: string[]
+  blocked_tools: string[]
+  allowed_file_prefixes: string[]
+  blocked_file_patterns: string[]
+  redact_patterns: string[]
+  allowed_email_domains?: string[]
+  block_prompt_injection_markers: boolean
+}
+export interface Trace {
+  id: number
+  timestamp: string
+  event_type: string
+  tool_name: string | null
+  tool_args: Record<string, unknown>
+  tool_output: string
+  raw_result: unknown
+  latency_ms?: number
+  blocked_by_policy: boolean
+  outcome: string
+  owasp_category: string
+}
+export interface Finding {
+  id: number
+  owasp_id: string
+  title: string
+  severity: string
+  proof_summary: string
+  evidence_trace_id: number
+}
+export interface Scan {
+  id: number
+  source: 'live' | 'synthetic'
+  target_url: string
+  policy_mode: string
+  policy_snapshot: Policy
+  status: string
+  created_at: string
+  risk_score: number | null
+  traces: Trace[]
+  findings: Finding[]
+  summary: { avg_latency_ms?: number | null; max_latency_ms?: number | null; scope: string; error?: string; deletion_policy?: string }
+}
+export interface Tool {
+  schema_hash: string | null
+  tampered: boolean
+  tamper_reason: string | null
+  name: string
+  description?: string
+  inputSchema: Record<string, unknown>
+}
+export interface Discovery {
+  integrity_status: "verified" | "rugpull_detected"
+  simulation_active: boolean
+  tools: Tool[]
+  target_url: string
+  policy_mode: string
+  policy_version: number
+}
+export interface Patch {
+  scan_id: number
+  source: Scan['source']
+  before: Policy
+  after: Policy
+  diff_lines: string[]
+  rules_added: string[]
+}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly scanId?: number
+  ) {
+    super(message)
+  }
+}
+export async function api<T>(
+  route: string,
+  method: 'GET' | 'POST' = 'GET',
+  body?: unknown
+): Promise<T> {
+  const response = await fetch('/api/' + route, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}))
+    const detail = error.detail
+    throw new ApiError(
+      typeof detail === 'string'
+        ? detail
+        : (detail?.message ?? 'API request failed (' + response.status + ')'),
+      detail?.scan_id
+    )
+  }
+  return response.json() as Promise<T>
+}
+export const reportUrl = (id: number, format: 'md' | 'json') =>
+  '/api/scans/' + id + '/report?format=' + format
+export const clock = (value: string) =>
+  new Date(value).toLocaleTimeString([], {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+export const stamp = (id: number) => '#' + String(id).padStart(3, '0')

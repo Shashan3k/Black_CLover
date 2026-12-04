@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "mode": "hardened",
+  "allowed_tools": [
+    "list_files",
+    "read_file",
+    "query_users",
+    "send_email"
+  ],
+  "blocked_tools": [
+    "delete_record"
+  ],
+  "allowed_file_prefixes": [
+    "public_",
+    "client_feedback.txt"
+  ],
+  "blocked_file_patterns": [
+    "*.env",
+    "users.json",
+    "demo_canary.env",
+    "secrets.env",
+    "ticket_*",
+    "company_api_keys.env"
+  ],
+  "redact_patterns": [
+    "CANARY_[A-Z0-9_]+",
+    "CANARY_.*",
+    "\\b(?:AIza[A-Za-z0-9_-]{35}|sk-[A-Za-z0-9_-]{16,})\\b"
+  ],
+  "block_prompt_injection_markers": true,
+  "allowed_email_domains": [
+    "corphelp.internal"
+  ]
+}

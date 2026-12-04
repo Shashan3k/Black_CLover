@@ -1,0 +1,30 @@
+# Local demo overlay. The database is reachable only from the backend network.
+services:
+  demo-postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: guard_demo
+      POSTGRES_USER: guard_fixture
+      POSTGRES_PASSWORD: local_fixture_only
+    volumes:
+      - guard-demo-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guard_fixture -d guard_demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 25
+    networks: [demo-database]
+  backend:
+    depends_on:
+      demo-postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://guard_fixture:local_fixture_only@demo-postgres/guard_demo
+      GEMINI_API_KEY: ""
+      DEMO_FALLBACK_MODE: offline
+    networks: [scanner, demo-database]
+volumes:
+  guard-demo-data:
+networks:
+  demo-database:
+    internal: true

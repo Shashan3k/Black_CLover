@@ -1,2 +1,117 @@
-# Black_CLover
-Cybersecurity
+# Live Security Guard — Clan Black Clover
+
+Run policy checks against a local MCP sandbox, inspect the recorded calls, and apply a policy patch from the dashboard. The OWASP rules score recorded evidence for prompt injection (LLM01), sensitive information disclosure (LLM02), and excessive agency (LLM06).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[React dashboard] -->|Same-origin /api| API[FastAPI]
+    API <-->|MCP over stdio| MCP[Sandboxed MCP subprocess]
+    API --> DB[(PostgreSQL)]
+    DB --> Rules[Deterministic OWASP rule engine]
+    Rules --> API
+    API --> Patcher[Atomic policy patcher]
+    Patcher --> Policy[policy.json]
+    Policy --> MCP
+```
+
+FastAPI starts the CorpHelp fixture and keeps its stdio connection open. CorpHelp reloads the policy on each call. The live fixture uses fake data and denies deletion. The deterministic rule engine scores tool results without an LLM judge.
+
+## Quickstart
+
+### Docker Compose
+
+Set `DATABASE_URL` in the root `.env` file to a PostgreSQL server reachable from the backend container. From the project directory, run:
+
+```bash
+docker compose up --build
+```
+
+Open [the dashboard](http://localhost:5173) once both services are healthy. The API is available at [localhost:8000/docs](http://localhost:8000/docs). Scan history is stored in PostgreSQL. Compose initializes the `scanner-policy` volume from the policy in the backend image. Patches and resets update that volume. The server code and policy contract live on the read-only image filesystem, and seed data is mounted read-only.
+
+Press Ctrl+C to stop the attached services. To stop a detached run and retain history, use `docker compose down`.
+
+### Local startup
+
+Use Python 3.11+, Node.js 22.12+ with npm, and a running PostgreSQL instance. Set `DATABASE_URL` in the root `.env` file before starting the app. Install dependencies once from the project directory.
+
+**Windows PowerShell**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "./backend[test]"
+npm.cmd --prefix frontend ci
+.\start_local.ps1
+```
+
+**Linux or WSL**
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install './backend[test]'
+npm --prefix frontend ci
+bash ./start_local.sh
+```
+
+On subsequent runs, use only the startup script. Both scripts run FastAPI on port 8000 and Vite on port 5173. Press Ctrl+C to stop both services.
+
+## Configuration
+
+The backend and Compose read the optional root `.env` file. Use `.env.example` as a template. Shell environment variables take precedence.
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Unset | Optional. With a key, Gemini can rephrase the fixed case descriptions. Without one, the scanner uses cached or built-in descriptions. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model used to rephrase case descriptions when enabled. |
+| `DEMO_FALLBACK_MODE` | `auto` | Set to `offline` to use cached or built-in wording without an outbound request. |
+| `MCP_TRANSPORT` | `stdio` | Compose and both startup scripts choose stdio. |
+| `MCP_POLICY_PATH` | `sandbox-mcp/policy.json` | Override the active policy for local runs. Relative overrides resolve from `backend/`. Compose sets the mounted path. |
+| `DATABASE_URL` | Unset | Required PostgreSQL connection URI for scan history, traces, findings, and prompt cache. |
+
+## Connect Supabase
+
+1. In the Supabase project, open **Connect** and copy the **Session pooler** URI. Use the database password and URL-encode any special characters in it. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres)
+2. Set `DATABASE_URL` to that URI in the project's ignored `.env` file. Include `sslmode=require` or use the [Supabase SSL certificate instructions](https://supabase.com/docs/guides/database/connecting-to-postgres#ssl) for certificate verification. If other query options are present, append `&sslmode=require`.
+3. For local startup, reinstall the backend with `python -m pip install "./backend[test]"` from the activated virtual environment, then start the app. For Docker, rebuild with `docker compose up --build`. The backend creates its tables in the `corphelp_scanner` schema.
+
+To copy legacy scanner history, stop the app, set `DATABASE_URL`, and run the migration command from the project directory with the virtual environment activated.
+
+```cmd
+set "PYTHONPATH=backend"
+.venv\Scripts\python.exe -m app.migrate_sqlite
+```
+
+On Bash, use `PYTHONPATH=backend .venv/bin/python -m app.migrate_sqlite`.
+
+The import requires empty scanner tables and keeps scan IDs, trace IDs, findings, and cached prompts. The source file is opened read-only. Scanner history is written to PostgreSQL.
+
+## Local demo database
+
+The demo overlay runs PostgreSQL on a private container network and keeps its own named volume. From Bash or WSL, run the following from the project directory. The placeholder satisfies the base Compose file's interpolation check. The overlay supplies the fixture database connection.
+
+```bash
+DATABASE_URL=postgresql://fixture@localhost/fixture docker compose -p corphelp-live-guard -f docker-compose.yml -f compose.demo.yml up -d --build
+```
+
+## 60-second demo
+
+1. Select **Reset Demo** and **Discover Tools**. The monitor-only baseline has five reviewed tools. The local fixture always protects credentials, external recipients, and customer records.
+2. **Run Live Scan** records six independent stdio calls, including a sanitized Q4 feedback read. The timing is the scanner-observed MCP round trip. Earlier history and synthetic events have no measured latency.
+3. **Preview & Apply Auto-Patch** shows the v2 file and recipient restrictions. Apply and re-scan to open the blocked-action alert. **Inspect Full Audit Trail** opens the recorded trace.
+4. **Simulate Malicious Plugin Update** changes the local profile tool description. Discovery flags the fingerprint and scanning stops before dispatch. Restore the reviewed plugin or reset the demo to continue.
+5. **Replay incident** shows a synthetic 100/100 feedback disclosure and outbound-mail incident. Live stdio v1 scores 100/100 from would-allow decisions recorded alongside the fixture's actual protections. After patching, v2 enforces those restrictions and scores 0/100. JSON and Markdown exports include the report source, traces and timing.
+
+## Verification
+
+The [MCP enforcement audit](MCP_ENFORCEMENT.md) includes the raw stdio suite, static analysis command, and read-only container check.
+
+With the virtual environment activated, run:
+
+```bash
+pytest backend/tests -v
+docker compose config --quiet
+npm --prefix frontend run build
+```
+
+Set `SCANNER_TEST_POSTGRES_URL` to a disposable PostgreSQL database with permission to create schemas. The integration tests use a unique schema and temporary policy file per test. They verify reset, live tool traces, atomic patching, history, report downloads, and deterministic scoring.
