@@ -1,5 +1,5 @@
 # Vercel function deps: backend/pyproject.toml plus sandbox-mcp/requirements.txt.
-fastapi>=0.115,<1
+fastapi==0.165.0  # 0.165.1 telemetry crashes every request on Vercel
 google-genai>=3.2.0
 python-multipart>=0.0.18
 jsonschema>=4.18,<5
